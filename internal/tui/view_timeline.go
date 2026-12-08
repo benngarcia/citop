@@ -44,7 +44,7 @@ func (m *Model) renderTimelineView(bodyHeight int) []string {
 
 	// Adaptive column widths from 80 cols up to 200+ cols.
 	compact := m.width < 105
-	showRepo := m.multiTarget() && m.width >= 96
+	showRepo := m.multiTarget() && m.width >= 88
 	showRunner := m.width >= 110
 
 	colSt := 4 // "▸ ✓ "
@@ -213,13 +213,17 @@ func (m *Model) renderSelectedPreview(r model.Run, height int) []string {
 	runStart := model.RunAnchorStart(r)
 	lines := make([]string, 0, height)
 
-	title := fmt.Sprintf(" %s  %s #%d  %s  %s",
+	hint := fmt.Sprintf("%.1fx parallel  ·  enter for waterfall", pb.Concurrency)
+	if m.width < 95 {
+		hint = fmt.Sprintf("%.1fx parallel", pb.Concurrency)
+	}
+	title := clampWidth(fmt.Sprintf(" %s  %s #%d  %s  %s",
 		stBold.Render("JOBS"),
 		stSubtle.Render(r.Repo),
 		r.Number,
 		stMuted.Render("·"),
-		stSubtle.Render(fmt.Sprintf("%.1fx parallel  ·  press enter for step waterfall", pb.Concurrency)),
-	)
+		stSubtle.Render(hint),
+	), m.width)
 	lines = append(lines, hline(m.width))
 	lines = append(lines, fitWidth(title, m.width))
 

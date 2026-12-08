@@ -202,3 +202,61 @@ func TestRedactError(t *testing.T) {
 		t.Fatalf("token leaked in redacted error: %q", err.Error())
 	}
 }
+
+func TestGitHubGlobalProviderDiscoveryAndDelegation(t *testing.T) {
+	var emptyRepoHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/user/repos":
+			_, _ = w.Write([]byte(`[
+				{"full_name":"acme/private-core","archived":false,"disabled":false},
+				{"full_name":"acme/public-cli","archived":false,"disabled":false},
+				{"full_name":"acme/no-ci","archived":false,"disabled":false},
+				{"full_name":"acme/old-archived","archived":true,"disabled":false}
+			]`))
+		case r.URL.Path == "/repos/acme/private-core/actions/runs":
+			_, _ = w.Write([]byte(`{"workflow_runs":[{"id":201,"name":"CI","run_number":9,"head_branch":"main","head_sha":"1111111","status":"in_progress","created_at":"2026-12-08T10:00:00Z","run_started_at":"2026-12-08T10:00:00Z","updated_at":"2026-12-08T10:05:00Z"}]}`))
+		case r.URL.Path == "/repos/acme/public-cli/actions/runs":
+			_, _ = w.Write([]byte(`{"workflow_runs":[{"id":301,"name":"CI","run_number":4,"head_branch":"main","head_sha":"2222222","status":"completed","conclusion":"success","created_at":"2026-12-08T10:04:00Z","run_started_at":"2026-12-08T10:04:00Z","updated_at":"2026-12-08T10:04:20Z"}]}`))
+		case r.URL.Path == "/repos/acme/no-ci/actions/runs":
+			emptyRepoHits.Add(1)
+			_, _ = w.Write([]byte(`{"workflow_runs":[]}`))
+		case r.URL.Path == "/repos/acme/private-core/actions/runs/201/jobs":
+			_, _ = w.Write([]byte(`{"jobs":[{"id":901,"name":"test","status":"in_progress","labels":["arvm-8vcpu"],"created_at":"2026-12-08T10:00:00Z","started_at":"2026-12-08T10:00:01Z"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	hc := NewETagClient(5*time.Second, false)
+	gp := NewGitHubGlobalProvider("", srv.URL, 10, hc)
+	gp.token = "test-tok"
+	gp.tokenOnce.Do(func() {})
+
+	runs, _, err := gp.FetchRuns(context.Background(), 20)
+	if err != nil {
+		t.Fatalf("FetchRuns global: %v", err)
+	}
+	if len(runs) != 2 {
+		t.Fatalf("len(runs) = %d, want 2 (private-core + public-cli)", len(runs))
+	}
+	// Active run from private-core must sort above newer completed run from public-cli.
+	if runs[0].Repo != "acme/private-core" || runs[0].Status != model.StatusRunning {
+		t.Fatalf("expected active private-core run pinned first, got %+v", runs[0])
+	}
+	// Hydrate must delegate cleanly to private-core.
+	hyd, err := gp.HydrateRun(context.Background(), runs[0])
+	if err != nil || !hyd.JobsLoaded || hyd.PrimaryRunner() != "arvm-8vcpu" {
+		t.Fatalf("global HydrateRun failed: err=%v hyd=%+v", err, hyd)
+	}
+	// Second poll should skip acme/no-ci (cached empty for 5m).
+	_, _, err = gp.FetchRuns(context.Background(), 20)
+	if err != nil {
+		t.Fatalf("second global FetchRuns: %v", err)
+	}
+	if emptyRepoHits.Load() != 1 {
+		t.Fatalf("expected acme/no-ci to be queried once and skipped on repeat poll, got %d hits", emptyRepoHits.Load())
+	}
+}

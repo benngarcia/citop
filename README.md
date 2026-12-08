@@ -20,10 +20,12 @@ go install github.com/benngarcia/citop@latest
 
 ## Run
 
-Inside a repo checkout, `citop` checks `git remote get-url origin`. Public GitHub and GitLab repos work with no token.
+Inside a git checkout, `citop` reads `git remote get-url origin`. Outside a git repo (when `gh` or `glab` auth is present), bare `citop` opens a global dashboard across all your recently active private and public repos. Public GitHub and GitLab repos work with no token.
 
 ```sh
-citop
+citop                                    # current repo, or global all-repos outside git
+citop --all                              # global dashboard across all active repos
+citop --org my-org                       # all active repos in a GitHub org
 citop -r cli/cli
 citop -r gl:gitlab-org/cli
 citop -r owner/repo-a -r owner/repo-b
@@ -34,7 +36,7 @@ Target prefixes: `gh:owner/repo`, `gl:group/project`, `bk:org/pipeline`, `cci:gh
 
 Bars split wall time into queue wait (`▒`), setup/cache steps (`▓`), and build/test steps (`█`). `┆` marks the workflow `p50` or a baseline pinned with `b`.
 
-Views: `1` timeline, `2` / `Enter` step waterfall (`l` opens failure log), `3` / `c` runner cohort comparison (`g` toggles repo grouping), `4` / `p` history and slowest steps. `/` filters, `?` shows all keys.
+Views: `1` timeline, `2` / `Enter` step waterfall (`l` opens failure log), `3` / `c` runner cohort comparison (`g` toggles repo grouping), `4` / `p` history and slowest steps. `a` toggles global all-repos view, `/` filters, `?` shows all keys.
 
 <details>
 <summary>Screenshots</summary>

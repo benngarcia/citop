@@ -119,3 +119,22 @@ func TestExportHTMLAndSVG(t *testing.T) {
 		t.Fatal("ExportSVG missing expected svg structure")
 	}
 }
+
+func TestInFlightDeltaDoesNotClaimSpeedup(t *testing.T) {
+	m, _ := testDemoModel(t)
+	m.SetSize(136, 36)
+	m.SetView(ViewTimeline)
+	// Run 0 (#4912) is running at 11s against ~3m18s p50 baseline.
+	runs := m.filteredRuns()
+	d := m.deltaForRun(runs[0])
+	if !d.IsActive {
+		t.Fatalf("expected active run delta to have IsActive=true")
+	}
+	got := ansi.Strip(formatDelta(d, false))
+	if strings.Contains(got, "x") {
+		t.Fatalf("in-flight run must not claim premature speedup multiple, got %q", got)
+	}
+	if !strings.Contains(got, "left") {
+		t.Fatalf("expected muted headroom 'left' for active run under baseline, got %q", got)
+	}
+}

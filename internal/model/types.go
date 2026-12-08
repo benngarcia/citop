@@ -169,6 +169,7 @@ type TemporalDelta struct {
 	Diff          time.Duration // current - baseline; negative means faster
 	Speedup       float64       // baseline/current when faster (>1), or current/baseline when slower (>1)
 	Faster        bool
+	IsActive      bool // true while the run is still queued or running
 }
 
 // CohortStats aggregates timing distributions for a runner cohort.

@@ -22,7 +22,7 @@ import (
 )
 
 // Version is stamped at build time via -ldflags.
-var Version = "0.1.0"
+var Version = "0.2.0"
 
 type multiFlag []string
 
@@ -62,9 +62,12 @@ func Execute(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 
 	var repos multiFlag
+	var orgs multiFlag
 	var (
 		showVersion bool
 		demoMode    bool
+		allRepos    bool
+		maxRepos    int
 		jsonFile    string
 		jsonCmd     string
 		configPath  string
@@ -83,6 +86,10 @@ func Execute(args []string, stdout, stderr io.Writer) int {
 
 	fs.Var(&repos, "r", "CI target (repeatable): owner/repo, gh:owner/repo, gl:ns/proj, bk:org/pipe, cci:gh/org/repo")
 	fs.Var(&repos, "repo", "Alias for -r")
+	fs.BoolVar(&allRepos, "a", false, "Global dashboard across all recently active repos (private + public)")
+	fs.BoolVar(&allRepos, "all", false, "Alias for -a")
+	fs.Var(&orgs, "org", "Monitor all active repos in a GitHub organization (repeatable)")
+	fs.IntVar(&maxRepos, "max-repos", 16, "Maximum recently pushed repos to scan in --all / --org mode")
 	fs.BoolVar(&showVersion, "version", false, "Print version and exit")
 	fs.BoolVar(&demoMode, "demo", false, "Run with deterministic live-ticking multi-provider demo data")
 	fs.StringVar(&jsonFile, "file", "", "Read runs from a JSON file (docs/schema.md)")
@@ -105,6 +112,8 @@ func Execute(args []string, stdout, stderr io.Writer) int {
 
 Usage:
   citop [flags]
+  citop --all
+  citop --org my-org
   citop -r cli/cli
   citop -r owner/repoA -r owner/repoB
   citop -r gl:gitlab-org/cli
@@ -134,7 +143,7 @@ Flags:
 	}
 
 	cfg := loadConfig(configPath)
-	if len(repos) == 0 && len(cfg.Targets) > 0 && !demoMode && jsonFile == "" && jsonCmd == "" {
+	if len(repos) == 0 && len(orgs) == 0 && !allRepos && len(cfg.Targets) > 0 && !demoMode && jsonFile == "" && jsonCmd == "" {
 		repos = cfg.Targets
 	}
 	if baselinePin == "" && cfg.Baseline != "" {
@@ -147,8 +156,29 @@ Flags:
 	ctx := context.Background()
 	httpClient := provider.NewETagClient(12*time.Second, !noCache)
 
+	buildGlobalProviders := func() ([]provider.Provider, string) {
+		var gp []provider.Provider
+		var gl []string
+		if provider.HasGitHubAuth() {
+			p := provider.NewGitHubGlobalProvider("", "", maxRepos, httpClient)
+			gp = append(gp, p)
+			gl = append(gl, "all repos")
+		}
+		if provider.HasGitLabAuth() {
+			p := provider.NewGitLabGlobalProvider("", maxRepos, httpClient)
+			gp = append(gp, p)
+			if len(gl) == 0 {
+				gl = append(gl, "all gitlab projects")
+			} else {
+				gl = []string{"all repos (gh + gl)"}
+			}
+		}
+		return gp, strings.Join(gl, " + ")
+	}
+
 	var providers []provider.Provider
 	var labels []string
+	globalActive := false
 
 	switch {
 	case demoMode:
@@ -163,20 +193,45 @@ Flags:
 		jp := provider.NewJSONCommandProvider(jsonCmd)
 		providers = append(providers, jp)
 		labels = append(labels, jp.TargetLabel())
+	case allRepos:
+		gp, gLabel := buildGlobalProviders()
+		if len(gp) == 0 {
+			fmt.Fprintf(stderr, "citop: --all requires GitHub or GitLab auth (run `gh auth login`, set GH_TOKEN, or set GITLAB_TOKEN)\n")
+			return 1
+		}
+		providers = gp
+		labels = []string{gLabel}
+		globalActive = true
+	case len(orgs) > 0:
+		for _, org := range orgs {
+			p := provider.NewGitHubGlobalProvider(org, "", maxRepos, httpClient)
+			providers = append(providers, p)
+			labels = append(labels, p.TargetLabel())
+		}
+		globalActive = true
 	default:
 		if len(repos) == 0 {
 			spec, err := provider.DetectTargetFromCWD(ctx, "")
 			if err != nil {
-				fmt.Fprintf(stderr, "citop: %v\n", err)
-				return 1
+				// Outside a git checkout: automatically open Global All-Repos Dashboard if authenticated.
+				gp, gLabel := buildGlobalProviders()
+				if len(gp) > 0 {
+					providers = gp
+					labels = []string{gLabel}
+					globalActive = true
+				} else {
+					fmt.Fprintf(stderr, "citop: %v (or run `gh auth login` for global all-repos view)\n", err)
+					return 1
+				}
+			} else {
+				p, err := provider.BuildProvider(spec, httpClient)
+				if err != nil {
+					fmt.Fprintf(stderr, "citop: %v\n", err)
+					return 1
+				}
+				providers = append(providers, p)
+				labels = append(labels, p.TargetLabel())
 			}
-			p, err := provider.BuildProvider(spec, httpClient)
-			if err != nil {
-				fmt.Fprintf(stderr, "citop: %v\n", err)
-				return 1
-			}
-			providers = append(providers, p)
-			labels = append(labels, p.TargetLabel())
 		} else {
 			for _, raw := range repos {
 				spec, err := provider.ParseTarget(raw)
@@ -222,6 +277,8 @@ Flags:
 		m := tui.NewModel(tui.Config{
 			Providers:     providers,
 			TargetSummary: targetSummary,
+			GlobalFactory: buildGlobalProviders,
+			GlobalActive:  globalActive,
 			InitialView:   initialView,
 			InitialRuns:   runs,
 			BaselinePin:   baselinePin,
@@ -253,6 +310,8 @@ Flags:
 	m := tui.NewModel(tui.Config{
 		Providers:     providers,
 		TargetSummary: targetSummary,
+		GlobalFactory: buildGlobalProviders,
+		GlobalActive:  globalActive,
 		PollInterval:  time.Duration(pollSec) * time.Second,
 		InitialView:   initialView,
 		BaselinePin:   baselinePin,

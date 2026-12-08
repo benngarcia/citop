@@ -85,12 +85,20 @@ func FetchAll(ctx context.Context, providers []Provider, limitPerProvider int) A
 	out.Rate.CacheHit = allCacheHits && len(out.Runs) > 0
 
 	sort.SliceStable(out.Runs, func(i, j int) bool {
-		ti := model.RunAnchorStart(out.Runs[i])
-		tj := model.RunAnchorStart(out.Runs[j])
+		ri, rj := out.Runs[i], out.Runs[j]
+		ai, aj := ri.Status.IsActive(), rj.Status.IsActive()
+		if ai != aj {
+			return ai // active (running/queued) runs stay pinned at top
+		}
+		if ai && aj && ri.Status != rj.Status {
+			return ri.Status == model.StatusRunning // running above queued
+		}
+		ti := model.RunAnchorStart(ri)
+		tj := model.RunAnchorStart(rj)
 		if !ti.Equal(tj) {
 			return ti.After(tj)
 		}
-		return out.Runs[i].ID > out.Runs[j].ID
+		return ri.ID > rj.ID
 	})
 	return out
 }

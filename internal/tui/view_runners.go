@@ -176,6 +176,12 @@ func (m *Model) renderRunnersView(bodyHeight int) []string {
 			} else {
 				relCell = stFast.Render(padLeft("1.0x fastest", colRel))
 			}
+		} else if c.RelativeFactor < 1.05 {
+			if compact {
+				relCell = stSubtle.Render(padLeft("1.0x", colRel))
+			} else {
+				relCell = stSubtle.Render(padLeft("1.0x tied", colRel))
+			}
 		} else {
 			if compact {
 				relCell = stSlow.Render(padLeft(fmt.Sprintf("%.1fx", c.RelativeFactor), colRel))

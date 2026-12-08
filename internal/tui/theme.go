@@ -125,6 +125,8 @@ func formatStopwatch(d time.Duration) string {
 }
 
 // formatDelta renders a signed delta string such as "-2m58s 11x" or "+24s".
+// For active (in-flight) runs that have not yet exceeded the baseline, it shows
+// muted remaining headroom rather than claiming a premature speedup multiple.
 func formatDelta(delta model.TemporalDelta, compact bool) string {
 	if !delta.HasBaseline {
 		return stDim.Render("—")
@@ -135,6 +137,12 @@ func formatDelta(delta model.TemporalDelta, compact bool) string {
 	}
 	if abs < 500*time.Millisecond {
 		return stMuted.Render("=0s")
+	}
+	if delta.IsActive && delta.Faster {
+		if compact {
+			return stMuted.Render("active")
+		}
+		return stMuted.Render("-" + strings.TrimSpace(formatDur(abs, false)) + " left")
 	}
 	if delta.Faster {
 		s := "-" + strings.TrimSpace(formatDur(abs, false))

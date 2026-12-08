@@ -57,6 +57,8 @@ type actionResultMsg struct {
 type Config struct {
 	Providers     []provider.Provider
 	TargetSummary string
+	GlobalFactory func() ([]provider.Provider, string)
+	GlobalActive  bool
 	PollInterval  time.Duration
 	InitialView   ViewMode
 	InitialRuns   []model.Run
@@ -66,9 +68,13 @@ type Config struct {
 
 // Model is the Bubble Tea root state for citop.
 type Model struct {
-	providers     []provider.Provider
-	targetSummary string
-	pollInterval  time.Duration
+	providers       []provider.Provider
+	targetSummary   string
+	scopedProviders []provider.Provider
+	scopedSummary   string
+	globalFactory   func() ([]provider.Provider, string)
+	globalActive    bool
+	pollInterval    time.Duration
 
 	width  int
 	height int
@@ -124,6 +130,10 @@ func NewModel(cfg Config) *Model {
 	m := &Model{
 		providers:          cfg.Providers,
 		targetSummary:      cfg.TargetSummary,
+		scopedProviders:    cfg.Providers,
+		scopedSummary:      cfg.TargetSummary,
+		globalFactory:      cfg.GlobalFactory,
+		globalActive:       cfg.GlobalActive,
 		pollInterval:       poll,
 		width:              120,
 		height:             36,
@@ -487,6 +497,35 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "b":
 		m.togglePinBaseline()
 		return m, nil
+	case "a":
+		if m.globalFactory != nil {
+			if !m.globalActive {
+				gProvs, gLabel := m.globalFactory()
+				if len(gProvs) > 0 {
+					m.providers = gProvs
+					m.targetSummary = gLabel
+					m.globalActive = true
+					m.runs = nil
+					m.selectedIdx = 0
+					m.loading = true
+					m.polling = true
+					m.statusToast = "global view: all active repos"
+					return m, m.fetchRunsCmd()
+				}
+				m.statusToast = "global view needs GH_TOKEN / gh auth login"
+			} else if len(m.scopedProviders) > 0 && m.scopedSummary != m.targetSummary {
+				m.providers = m.scopedProviders
+				m.targetSummary = m.scopedSummary
+				m.globalActive = false
+				m.runs = nil
+				m.selectedIdx = 0
+				m.loading = true
+				m.polling = true
+				m.statusToast = "switched back to " + m.scopedSummary
+				return m, m.fetchRunsCmd()
+			}
+		}
+		return m, nil
 	case "R":
 		if len(m.providers) > 0 && !m.polling {
 			m.polling = true
@@ -778,11 +817,15 @@ func (m *Model) selectedRunFrom(runs []model.Run) model.Run {
 
 func (m *Model) deltaForRun(r model.Run) model.TemporalDelta {
 	pb := model.ComputeRunPhases(r, m.now)
+	var d model.TemporalDelta
 	if m.pinnedBaselineLabel != "" {
-		return model.ComputeDelta(pb, m.pinnedBaselinePB, m.pinnedBaselineLabel, true)
+		d = model.ComputeDelta(pb, m.pinnedBaselinePB, m.pinnedBaselineLabel, true)
+	} else {
+		base, ok := m.baselines[r.WorkflowKey()]
+		d = model.ComputeDelta(pb, base, "p50", ok)
 	}
-	base, ok := m.baselines[r.WorkflowKey()]
-	return model.ComputeDelta(pb, base, "p50", ok)
+	d.IsActive = r.Status.IsActive()
+	return d
 }
 
 // RenderFrame renders the complete TUI frame string at the current width x height.
@@ -909,17 +952,19 @@ func (m *Model) renderHeader() []string {
 			stSubtle.Render(fmt.Sprintf("%.0f%% work", pb.UsefulPct)),
 		)
 		deltaPart := ""
-		if delta.HasBaseline {
+		if delta.HasBaseline && m.width >= 104 {
 			deltaPart = fmt.Sprintf("  │  vs %s: %s", stMuted.Render(delta.BaselineLabel), formatDelta(delta, false))
+		} else if delta.HasBaseline && m.width >= 88 {
+			deltaPart = fmt.Sprintf("  │  %s", formatDelta(delta, true))
 		}
-		line2 = fmt.Sprintf(" %s #%d %s  %s  │  %s%s",
+		line2 = clampWidth(fmt.Sprintf(" %s #%d %s  %s  │  %s%s",
 			statusGlyph(r.Status, m.tickFrame),
 			r.Number,
 			stBold.Render(clampWidth(r.Branch, 18)),
 			stBold.Render(clockStr),
 			phaseSummary,
 			deltaPart,
-		)
+		), m.width)
 	} else {
 		line2 = " " + stMuted.Render("▒ Queue  ▓ Setup  █ Work  ┆ Baseline")
 	}
@@ -937,9 +982,9 @@ func (m *Model) renderFooter() []string {
 		return []string{hline(m.width), fitWidth(bar, m.width)}
 	}
 
-	left := " " + stMuted.Render("j/k select · enter waterfall · c runners · p pulse · b pin baseline · / filter · l log · r rerun · x cancel · ? keys · q quit")
+	left := " " + stMuted.Render("j/k select · enter waterfall · c runners · p pulse · a all repos · b baseline · / filter · l log · r/x · ? keys · q")
 	if m.width < 115 {
-		left = " " + stMuted.Render("j/k · enter waterfall · c runners · b baseline · / filter · l log · r/x · ? keys · q")
+		left = " " + stMuted.Render("j/k · enter waterfall · c runners · a all · b base · / filter · l log · r/x · ? · q")
 	}
 	if m.filterInput != "" {
 		left = " " + stAccent.Render("filter:"+m.filterInput) + "  " + stMuted.Render("esc clear · ? keys · q quit")
@@ -955,7 +1000,7 @@ func (m *Model) renderFooter() []string {
 }
 
 func (m *Model) renderHelpModal() []string {
-	boxW := 66
+	boxW := 74
 	if m.width-4 < boxW {
 		boxW = m.width - 4
 	}
@@ -963,17 +1008,17 @@ func (m *Model) renderHelpModal() []string {
 		stBold.Render("citop  keybindings & temporal legend"),
 		"",
 		stQueue.Render("▒ Queue") + stSubtle.Render("  wait before a runner starts the job"),
-		stSetup.Render("▓ Setup") + stSubtle.Render("  checkout, toolchain setup, cache, dependency install"),
+		stSetup.Render("▓ Setup") + stSubtle.Render("  checkout, toolchain, cache, dependency install"),
 		stWorkPass.Render("█ Work ") + stSubtle.Render("  compile, lint, tests (") + stWorkFail.Render("█ red") + stSubtle.Render(" on failure)"),
-		stMuted.Render("┆ Base ") + stSubtle.Render("  workflow p50 or user-pinned baseline duration"),
+		stMuted.Render("┆ Base ") + stSubtle.Render("  workflow p50 or user-pinned baseline"),
 		"",
-		stFg.Render("1 / 2 / 3 / 4 ") + stMuted.Render(" Timeline · Waterfall · Runners · Pulse"),
-		stFg.Render("j / k, enter  ") + stMuted.Render(" Move cursor · drill into Waterfall / expand steps"),
-		stFg.Render("c / p / g     ") + stMuted.Render(" Runners comparison · Pulse · group by repo toggle"),
-		stFg.Render("b             ") + stMuted.Render(" Pin or clear selected run / cohort as baseline"),
-		stFg.Render("/ or f, esc   ") + stMuted.Render(" Filter by branch, runner, status, repo · clear"),
-		stFg.Render("l / o         ") + stMuted.Render(" Toggle failure log drawer · open run in browser"),
-		stFg.Render("r / x / R     ") + stMuted.Render(" Rerun (confirm) · Cancel (confirm) · refresh now"),
+		stFg.Render("1 2 3 4    ") + stMuted.Render("Timeline · Waterfall · Runners · Pulse"),
+		stFg.Render("j/k, enter ") + stMuted.Render("Move cursor · open Waterfall / expand steps"),
+		stFg.Render("c / p / g  ") + stMuted.Render("Runners view · Pulse · toggle repo grouping"),
+		stFg.Render("a / b      ") + stMuted.Render("Toggle global all-repos · pin/clear baseline"),
+		stFg.Render("/ or f     ") + stMuted.Render("Filter by branch, runner, repo, status (esc clear)"),
+		stFg.Render("l / o      ") + stMuted.Render("Toggle failure log drawer · open in browser"),
+		stFg.Render("r / x / R  ") + stMuted.Render("Rerun (confirm) · Cancel (confirm) · refresh"),
 		"",
 		stMuted.Render("press ? or esc to close"),
 	}
@@ -1023,8 +1068,7 @@ func renderBox(content []string, width int) []string {
 	out = append(out, top)
 	for _, ln := range content {
 		padded := fitWidth(ln, innerW)
-		styled := lipgloss.NewStyle().Background(colModalBg).Render(" " + padded + " ")
-		out = append(out, stRule.Render("│")+styled+stRule.Render("│"))
+		out = append(out, stRule.Render("│")+" "+padded+" "+stRule.Render("│"))
 	}
 	out = append(out, bot)
 	return out

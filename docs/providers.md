@@ -10,8 +10,8 @@ citop -r owner/api -r gl:group/web -r bk:org/worker
 
 | Provider | Flag syntax | Auth order | Public repos without auth |
 |---|---|---|---|
-| GitHub Actions | `-r owner/repo` or `-r gh:owner/repo` | `CITOP_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, `gh auth token` | Yes (60 req/hr, ETag cached) |
-| GitLab CI | `-r gl:group/project` or `-r gl:https://git.corp/group/proj` | `CITOP_GITLAB_TOKEN`, `GITLAB_TOKEN`, `~/.config/glab-cli/config.yml` | Yes |
+| GitHub Actions | `-r owner/repo`, `-r gh:owner/repo`, `--all`, `--org <org>` | `CITOP_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, `gh auth token` | Yes (60 req/hr, ETag cached; auth required for private repos & `--all`) |
+| GitLab CI | `-r gl:group/project`, `-r gl:https://git.corp/group/proj`, `--all` | `CITOP_GITLAB_TOKEN`, `GITLAB_TOKEN`, `~/.config/glab-cli/config.yml` | Yes (auth required for private repos & `--all`) |
 | Buildkite | `-r bk:org/pipeline` | `CITOP_BUILDKITE_TOKEN`, `BUILDKITE_API_TOKEN` | No |
 | CircleCI | `-r cci:gh/org/repo` (or `gl/`, `bb/`) | `CITOP_CIRCLE_TOKEN`, `CIRCLE_TOKEN`, `~/.circleci/cli.yml` | No |
 | Custom / JSON | `--file runs.json` or `--cmd "script --json"` | None (your command handles auth) | Local |

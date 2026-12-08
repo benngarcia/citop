@@ -303,6 +303,14 @@ func (g *GitLabProvider) HydrateRun(ctx context.Context, run model.Run) (model.R
 	}
 	run.Jobs = jobs
 	run.JobsLoaded = true
+	if run.Status == model.StatusQueued {
+		for _, j := range jobs {
+			if j.Status == model.StatusRunning || (!j.StartedAt.IsZero() && j.Status.IsActive()) {
+				run.Status = model.StatusRunning
+				break
+			}
+		}
+	}
 	if run.Status.IsTerminal() && !maxFin.IsZero() {
 		run.FinishedAt = maxFin
 		g.http.PutHydratedJobs(cacheKey, jobs)
