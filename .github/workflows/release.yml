@@ -1,0 +1,43 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Run tests
+        run: go test -race ./...
+      - name: Build release archives
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          VER="${TAG#v}"
+          mkdir -p dist
+          for pair in "darwin arm64" "darwin amd64" "linux amd64" "linux arm64"; do
+            set -- $pair
+            GOOS=$1 GOARCH=$2 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/benngarcia/citop/internal/cli.Version=${VER}" -o dist/citop .
+            tar -czf "dist/citop_${VER}_${1}_${2}.tar.gz" -C dist citop
+            rm -f dist/citop
+          done
+          (cd dist && sha256sum citop_*.tar.gz > checksums.txt)
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists"
+          else
+            gh release create "$TAG" dist/citop_*.tar.gz dist/checksums.txt --generate-notes
+          fi
